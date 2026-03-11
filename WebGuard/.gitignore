@@ -18,3 +18,4 @@ evidence.log
 
 # Test artifacts
 tests/data/temp/
+.direnv/
