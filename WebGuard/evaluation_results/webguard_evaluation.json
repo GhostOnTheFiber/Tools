@@ -1,6 +1,6 @@
 {
   "evaluation": "WebGuard Self-Learning EDR",
-  "timestamp": "2026-03-12T20:10:52.122702441+00:00",
+  "timestamp": "2026-03-13T10:34:57.698019255+00:00",
   "threshold": 0.5,
 
   "multipass_learning": [
@@ -137,25 +137,13 @@
   ],
 
   "collective_immunity": {
-    "nginx_eval": {
+    "apache_eval": {
       "accuracy": 1.0000,
       "recall": 1.0000,
       "true_positives": 63,
       "false_negatives": 0
     },
     "iis_eval": {
-      "accuracy": 1.0000,
-      "recall": 1.0000,
-      "true_positives": 63,
-      "false_negatives": 0
-    },
-    "apache_eval": {
-      "accuracy": 1.0000,
-      "recall": 1.0000,
-      "true_positives": 63,
-      "false_negatives": 0
-    },
-    "apache_eval": {
       "accuracy": 1.0000,
       "recall": 1.0000,
       "true_positives": 63,
@@ -167,7 +155,7 @@
       "true_positives": 63,
       "false_negatives": 0
     },
-    "iis_eval": {
+    "nginx_eval": {
       "accuracy": 1.0000,
       "recall": 1.0000,
       "true_positives": 63,
