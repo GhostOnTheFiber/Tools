@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn, error};
 
 use webguard::runtime_config::{AuditConfig, ReportFormat};
-use crate::log_parser::{LogParser, ParsedLogEntry};
+use webguard::log_parser::{LogParser, ParsedLogEntry, ParseError};
 use crate::semantic_normalizer::SemanticNormalizer;
+use crate::structural_normalizer::StructuralNormalizer;
 use crate::embedding_learner::EmbeddingLearner;
 use crate::mesh_cognition::HostMeshCognition;
 use crate::memory_engine::psi_index::PsiIndex;
@@ -139,11 +140,18 @@ pub struct AuditEngine {
     config: AuditConfig,
     parser: LogParser,
     normalizer: SemanticNormalizer,
+    structural_normalizer: StructuralNormalizer,
     embedding_learner: EmbeddingLearner,
     psi: Arc<Mutex<PsiIndex>>,
     results: Vec<AnalysisResult>,
     ip_stats: HashMap<String, IpStats>,
     pattern_stats: HashMap<String, PatternStats>,
+    /// Total lines successfully parsed
+    parsed_lines: usize,
+    /// Lines intentionally skipped (e.g., Suricata non-HTTP events)
+    skipped_lines: usize,
+    /// Lines that failed to parse
+    failed_lines: usize,
 }
 
 struct IpStats {
@@ -268,13 +276,27 @@ impl AuditEngine {
         Self {
             parser: LogParser::new(config.format.clone()),
             normalizer: SemanticNormalizer::new(),
+            structural_normalizer: StructuralNormalizer::new(),
             embedding_learner: EmbeddingLearner::new(),
             psi,
             results: Vec::new(),
             ip_stats: HashMap::new(),
             pattern_stats: HashMap::new(),
+            parsed_lines: 0,
+            skipped_lines: 0,
+            failed_lines: 0,
             config,
         }
+    }
+
+    /// Access individual analysis results
+    pub fn get_results(&self) -> &[AnalysisResult] {
+        &self.results
+    }
+
+    /// Get parse statistics: (parsed, skipped, failed)
+    pub fn parse_stats(&self) -> (usize, usize, usize) {
+        (self.parsed_lines, self.skipped_lines, self.failed_lines)
     }
     
     /// Analyze a single log entry
@@ -285,9 +307,10 @@ impl AuditEngine {
         // Normalize the request
         let normalized = self.normalizer.normalize(request_str.as_bytes());
         let normalized_str = String::from_utf8_lossy(&normalized);
-        
+        let structurally_cleaned = self.structural_normalizer.normalize(&normalized_str);
+
         // Get embedding and threat score
-        let embedding = self.embedding_learner.embed(&normalized_str);
+        let embedding = self.embedding_learner.embed(&structurally_cleaned);
         let threat_score = self.embedding_learner.threat_score(&embedding);
         
         // Query PSI for similar known patterns
@@ -392,15 +415,16 @@ impl AuditEngine {
     /// Analyze a log file
     pub fn analyze_file(&mut self, path: &PathBuf) -> Result<usize, Box<dyn std::error::Error>> {
         info!("Analyzing log file: {:?}", path);
-        
+
         let file = File::open(path)?;
         let reader = BufReader::new(file);
         let mut count = 0;
-        let mut error_count = 0;
-        
+        let mut local_skipped = 0;
+        let mut local_failed = 0;
+
         for line in reader.lines() {
             let line = line?;
-            
+
             match self.parser.parse_line(&line) {
                 Ok(entry) => {
                     // Apply time filter if configured
@@ -418,36 +442,49 @@ impl AuditEngine {
                             }
                         }
                     }
-                    
+
                     let result = self.analyze_entry(entry);
-                    
+
                     // Only store results above threshold
                     if result.threat_score >= self.config.min_threat_score {
                         self.results.push(result);
                     }
-                    
+
                     count += 1;
-                    
+
                     // Check max entries limit
                     if self.config.max_entries > 0 && count >= self.config.max_entries {
                         break;
                     }
-                    
+
                     // Progress logging
                     if count % 10000 == 0 {
                         info!("Processed {} entries, {} threats found", count, self.results.len());
                     }
                 }
+                Err(ParseError::SkippedEvent) => {
+                    local_skipped += 1;
+                }
+                Err(ParseError::EmptyLine) => {
+                    // Don't count empty lines as failures
+                }
                 Err(_) => {
-                    error_count += 1;
+                    local_failed += 1;
                 }
             }
         }
-        
-        if error_count > 0 {
-            warn!("Failed to parse {} lines", error_count);
+
+        self.parsed_lines += count;
+        self.skipped_lines += local_skipped;
+        self.failed_lines += local_failed;
+
+        if local_failed > 0 {
+            warn!("Failed to parse {} lines in {:?}", local_failed, path);
         }
-        
+        if local_skipped > 0 {
+            info!("Skipped {} non-relevant events in {:?}", local_skipped, path);
+        }
+
         info!("Completed analysis of {:?}: {} entries, {} threats", path, count, self.results.len());
         Ok(count)
     }
@@ -719,7 +756,8 @@ impl AuditEngine {
             let request_str = result.entry.to_analysis_string();
             let normalized = self.normalizer.normalize(request_str.as_bytes());
             let normalized_str = String::from_utf8_lossy(&normalized);
-            let embedding = self.embedding_learner.embed(&normalized_str);
+            let structurally_cleaned = self.structural_normalizer.normalize(&normalized_str);
+            let embedding = self.embedding_learner.embed(&structurally_cleaned);
             
             // Convert embedding to fixed-size array
             let mut arr = [0.0f32; 32];

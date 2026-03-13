@@ -1,0 +1,16 @@
+Metric,Value,Unit
+Average Processing Time,0.1631,ms
+Max Processing Time,0.5791,ms
+Min Processing Time,0.0159,ms
+Throughput,6131.02,requests/sec
+Memory Efficiency,99.90,%
+Precision,0.3988,ratio
+Recall,0.9900,ratio
+F1 Score,0.5686,ratio
+False Positive Rate,59.7000,%
+False Negative Rate,0.4000,%
+Overall Accuracy,39.9000,%
+Memory Growth Rate,0.00,%
+Pattern Recognition,99.30,%
+Adaptive Threshold Optimization,95.00,%
+Learning Velocity,0.0000,traces/request

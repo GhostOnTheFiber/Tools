@@ -18,10 +18,12 @@ use tracing::{info, warn, error, debug};
 
 use webguard::runtime_config::{ProxyConfig, ProxyMapping, LoggingConfig};
 use crate::semantic_normalizer::SemanticNormalizer;
+use crate::structural_normalizer::StructuralNormalizer;
 use crate::embedding_learner::EmbeddingLearner;
 use crate::mesh_cognition::{HostMeshCognition, WebServiceType};
 use crate::config::Config;
 use webguard::detection_logger::{DetectionLogger, LogEntry, Severity};
+use crate::advanced_feature_extractor::AdvancedFeatureExtractor;
 
 /// Proxy state shared across request handlers
 struct ProxyState {
@@ -31,6 +33,7 @@ struct ProxyState {
     mapping: ProxyMapping,
     app_config: Config,
     normalizer: SemanticNormalizer,
+    structural_normalizer: StructuralNormalizer,
     embedding_learner: EmbeddingLearner,
     mesh: Arc<Mutex<HostMeshCognition>>,
     client: Client<HttpConnector>,
@@ -39,6 +42,7 @@ struct ProxyState {
     service_id: String,
     /// Detection logger for file output
     logger: Option<DetectionLogger>,
+    feature_extractor: AdvancedFeatureExtractor,
 }
 
 /// Proxy statistics
@@ -61,6 +65,7 @@ impl ProxyState {
         Self {
             app_config: Config::load_default(),
             normalizer: SemanticNormalizer::new(),
+            structural_normalizer: StructuralNormalizer::new(),
             embedding_learner: EmbeddingLearner::new(),
             mesh,
             client: Client::new(),
@@ -69,11 +74,12 @@ impl ProxyState {
             mapping,
             service_id,
             logger,
+            feature_extractor: AdvancedFeatureExtractor::new(),
         }
     }
     
     /// Analyze a request and return threat assessment
-    fn analyze_request(&self, req: &Request<Body>) -> (f32, f32, bool) {
+    fn analyze_request(&self, req: &Request<Body>) -> (f32, f32, bool, f32) {
         // Build analysis string from request
         let method = req.method().as_str();
         let uri = req.uri().to_string();
@@ -87,9 +93,10 @@ impl ProxyState {
         // Normalize
         let normalized = self.normalizer.normalize(analysis_str.as_bytes());
         let normalized_str = String::from_utf8_lossy(&normalized);
-        
+        let structurally_cleaned = self.structural_normalizer.normalize(&normalized_str);
+
         // Get embedding and threat score
-        let embedding = self.embedding_learner.embed(&normalized_str);
+        let embedding = self.embedding_learner.embed(&structurally_cleaned);
         let threat_score = self.embedding_learner.threat_score(&embedding);
         
         // Convert to fixed array
@@ -126,12 +133,17 @@ impl ProxyState {
         // Combined threat score
         let combined_score = (threat_score + valence.max(0.0)) / 2.0;
         let should_block = self.config.blocking_mode && combined_score >= self.config.block_threshold;
-        
-        (combined_score, similarity, should_block)
+
+        // Compute anomaly score from statistical features
+        let analysis_str_for_stats = format!("{} {} UA:{}", method, uri, user_agent);
+        let stat_features = self.feature_extractor.extract_features(&analysis_str_for_stats);
+        let anomaly_score = stat_features[30] * 0.6 + stat_features[31] * 0.4;
+
+        (combined_score, similarity, should_block, anomaly_score)
     }
     
     /// Learn from a request (after seeing the response)
-    fn learn_from_request(&self, uri: &str, features: &[f32; 32], threat_score: f32, was_blocked: bool, status: u16) {
+    fn learn_from_request(&self, uri: &str, features: &[f32; 32], threat_score: f32, was_blocked: bool, status: u16, anomaly_score: f32) {
         if let Ok(m) = self.mesh.try_lock() {
             let service_id = m.get_active_services().first()
                 .map(|s| s.0.clone())
@@ -166,7 +178,23 @@ impl ProxyState {
                         .into_iter()
                         .map(|(t, s)| (t.id.clone(), s))
                         .collect();
-                    
+
+                    // Frequency-based benign drift
+                    if self.app_config.freq_drift_enabled {
+                        for (trace_id, sim) in &similar {
+                            if *sim >= self.app_config.tau_novel {
+                                bdh.apply_frequency_drift(
+                                    trace_id,
+                                    anomaly_score,
+                                    self.app_config.freq_min_hits,
+                                    self.app_config.freq_max_drift,
+                                    self.app_config.freq_anomaly_gate,
+                                    self.app_config.freq_anomaly_alpha,
+                                );
+                            }
+                        }
+                    }
+
                     for (trace_id, similarity) in similar {
                         bdh.reward_update(&trace_id, reward * similarity, self.app_config.eta);
                     }
@@ -196,7 +224,7 @@ async fn handle_request(
     let uri_string = uri.to_string();
     
     // Analyze the request
-    let (threat_score, similarity, should_block) = state.analyze_request(&req);
+    let (threat_score, similarity, should_block, anomaly_score) = state.analyze_request(&req);
     
     // Update stats
     {
@@ -347,11 +375,13 @@ async fn handle_request(
     // Learn from the request/response
     let mut feature_arr = [0.0f32; 32];
     let normalized = state.normalizer.normalize(uri_string.as_bytes());
-    let embedding = state.embedding_learner.embed(&String::from_utf8_lossy(&normalized));
+    let normalized_str = String::from_utf8_lossy(&normalized);
+    let structurally_cleaned = state.structural_normalizer.normalize(&normalized_str);
+    let embedding = state.embedding_learner.embed(&structurally_cleaned);
     for i in 0..embedding.len().min(32) {
         feature_arr[i] = embedding[i];
     }
-    state.learn_from_request(&uri_string, &feature_arr, threat_score, false, status);
+    state.learn_from_request(&uri_string, &feature_arr, threat_score, false, status, anomaly_score);
     
     // Add response headers
     let (parts, body) = response.into_parts();

@@ -9,6 +9,7 @@ use crate::eq_iq_regulator::{ExperientialBehavioralRegulator, EQIQBalance, Multi
 use crate::mesh_cognition::{HostMeshCognition, WebServiceType};
 use crate::advanced_feature_extractor::AdvancedFeatureExtractor;
 use crate::embedding_learner::EmbeddingLearner;
+use crate::structural_normalizer::StructuralNormalizer;
 use crate::self_model::{SelfModelNode, PredictionOutcome, MetacognitiveState};
 
 /// Complete WebGuard System Implementation
@@ -30,6 +31,8 @@ pub struct WebGuardSystem {
     pub feature_extractor: AdvancedFeatureExtractor,
     /// PRIMARY: Learnable embedding system for experiential RL - this is the CORE
     pub embedding_learner: EmbeddingLearner,
+    /// Structural normalizer: entropy dampening before embedding
+    pub structural_normalizer: StructuralNormalizer,
     /// Adaptive threshold system
     pub adaptive_threshold: AdaptiveThreshold,
     /// Retrospective learning system
@@ -144,6 +147,7 @@ impl WebGuardSystem {
             mesh_cognition,
             feature_extractor: AdvancedFeatureExtractor::new(),  // Pure statistical only
             embedding_learner: EmbeddingLearner::new(),  // PRIMARY detection mechanism
+            structural_normalizer: StructuralNormalizer::new(),
             adaptive_threshold: AdaptiveThreshold::new(),
             retrospective_learning: RetrospectiveLearningSystem::new(),
             eq_iq_regulator: ExperientialBehavioralRegulator::new(0.5, 0.5, 0.1),
@@ -195,8 +199,10 @@ impl WebGuardSystem {
         let _context = self.create_request_context(request);
         
         // PURE EMBEDDING-BASED DETECTION (self-learning)
-        // Generate embedding from raw request - no pattern matching
-        let embedding = self.embedding_learner.embed(request);
+        // Structural normalization: dampen entropy before embedding
+        let structurally_cleaned = self.structural_normalizer.normalize(request);
+        // Generate embedding from cleaned request - no pattern matching
+        let embedding = self.embedding_learner.embed(&structurally_cleaned);
         let threat_score = self.embedding_learner.threat_score(&embedding);
         
         // Confidence based on prototype separation and experience

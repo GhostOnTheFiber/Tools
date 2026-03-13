@@ -32,6 +32,10 @@ pub struct MemoryTrace {
     pub cum_reward: f32,
     pub hebbian_weights: [f32; EMBED_DIM], // Bidirectional Hebbian connection weights
     pub activation_history: Vec<f32>,      // Recent activation levels for temporal Hebbian learning
+    #[serde(default)]
+    pub hit_count: u64,
+    #[serde(default)]
+    pub avg_anomaly: f32,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -110,16 +114,18 @@ impl BdhMemory {
         self.manage_memory_pressure();
         
         let id = Uuid::new_v4().to_string();
-        let trace = MemoryTrace { 
-            id: id.clone(), 
-            vec, 
-            valence, 
-            uses: 1, 
+        let trace = MemoryTrace {
+            id: id.clone(),
+            vec,
+            valence,
+            uses: 1,
             cum_reward: valence,
             hebbian_weights: [0.0; EMBED_DIM], // Initialize Hebbian weights
             activation_history: vec![valence.abs()], // Initialize with current activation
+            hit_count: 0,
+            avg_anomaly: 0.0,
         };
-        
+
         // Create bidirectional Hebbian connections with existing traces
         self.create_hebbian_connections(&id, &vec, valence);
         
@@ -232,7 +238,101 @@ impl BdhMemory {
             self.hebbian_update_with_eq_iq_reinforcement(&trace_id, balanced_reward, activation, &eq_iq_balance);
         }
     }
-    
+
+    /// Apply frequency-based benign drift to a matched trace.
+    ///
+    /// Called when a request matches an existing trace (familiar path).
+    /// Increments hit_count, updates running anomaly average, and if the
+    /// trace has enough low-anomaly hits, nudges valence toward benign.
+    ///
+    /// Returns the drift amount applied (0.0 if gated).
+    pub fn apply_frequency_drift(
+        &mut self,
+        trace_id: &str,
+        anomaly_score: f32,
+        freq_min_hits: u64,
+        freq_max_drift: f32,
+        freq_anomaly_gate: f32,
+        freq_anomaly_alpha: f32,
+    ) -> f32 {
+        // Find the trace
+        let trace_idx = match self.traces.iter().position(|t| t.id == trace_id) {
+            Some(idx) => idx,
+            None => return 0.0,
+        };
+
+        // 1. Always increment hit_count
+        self.traces[trace_idx].hit_count += 1;
+        let hit_count = self.traces[trace_idx].hit_count;
+
+        // 2. Update avg_anomaly via EMA
+        let old_avg = self.traces[trace_idx].avg_anomaly;
+        self.traces[trace_idx].avg_anomaly = freq_anomaly_alpha * anomaly_score + (1.0 - freq_anomaly_alpha) * old_avg;
+        let avg_anomaly = self.traces[trace_idx].avg_anomaly;
+
+        // 3. Gate: high anomaly average
+        if avg_anomaly > freq_anomaly_gate {
+            return 0.0;
+        }
+
+        // 4. Gate: not enough hits yet
+        if hit_count < freq_min_hits {
+            return 0.0;
+        }
+
+        // 5. Gate: already benign enough
+        if self.traces[trace_idx].valence < -0.3 {
+            return 0.0;
+        }
+
+        // 6. Immunity: high-confidence threats resist drift
+        if self.traces[trace_idx].valence > 0.8 {
+            return 0.0;
+        }
+
+        // 7. Logarithmic drift: saturates as hit_count grows
+        let log_drift = freq_max_drift * (hit_count as f32).ln() / ((hit_count + 50) as f32).ln();
+
+        // 8. Scale by remaining room (closer to 0.0 valence = less drift)
+        let current_valence = self.traces[trace_idx].valence;
+        let drift = log_drift * current_valence.max(0.0);
+
+        // 9. Subtract from valence (drift toward benign = decrease valence)
+        self.traces[trace_idx].valence -= drift;
+
+        // 10. Clamp valence
+        self.traces[trace_idx].valence = self.traces[trace_idx].valence.max(-1.0).min(1.0);
+
+        // 11. Dampened Hebbian propagation (10%): connected traces with low anomaly also get nudged
+        let dampened_drift = drift * 0.1;
+        if dampened_drift > 0.0 {
+            let connected_ids: Vec<String> = self.hebbian_connections.iter()
+                .filter(|conn| conn.source_id == trace_id || conn.target_id == trace_id)
+                .map(|conn| {
+                    if conn.source_id == trace_id {
+                        conn.target_id.clone()
+                    } else {
+                        conn.source_id.clone()
+                    }
+                })
+                .collect();
+
+            for connected_id in connected_ids {
+                if let Some(connected_trace) = self.traces.iter_mut().find(|t| t.id == connected_id) {
+                    if connected_trace.avg_anomaly <= freq_anomaly_gate
+                        && connected_trace.valence > -0.3
+                        && connected_trace.valence <= 0.8
+                    {
+                        connected_trace.valence -= dampened_drift;
+                        connected_trace.valence = connected_trace.valence.max(-1.0).min(1.0);
+                    }
+                }
+            }
+        }
+
+        drift
+    }
+
     /// EQ/IQ Balanced Bidirectional Hebbian Learning: "Neurons that fire together, wire together" with emotional and intellectual balance
     fn hebbian_update_with_eq_iq_reinforcement(&mut self, trace_id: &str, reward: f32, activation: f32, eq_iq_balance: &crate::eq_iq_regulator::EQIQBalance) {
         // FIXED: Reduce learning rate to prevent over-learning and add reward sign consideration
@@ -569,14 +669,16 @@ impl BdhMemory {
 
     pub fn add_mesh_trace(&mut self, vec: [f32; EMBED_DIM], valence: f32) -> String {
         let id = format!("mesh_{}", Uuid::new_v4().to_string()[..8].to_string());
-        let trace = MemoryTrace { 
-            id: id.clone(), 
-            vec, 
-            valence, 
-            uses: 1, 
+        let trace = MemoryTrace {
+            id: id.clone(),
+            vec,
+            valence,
+            uses: 1,
             cum_reward: valence,
             hebbian_weights: [0.0; EMBED_DIM], // Initialize Hebbian weights
             activation_history: vec![valence.abs()], // Initialize with current activation
+            hit_count: 0,
+            avg_anomaly: 0.0,
         };
         
         // Create Hebbian connections for mesh traces too
@@ -713,12 +815,15 @@ impl BdhMemory {
             trace.activation_history.iter().sum::<f32>() / trace.activation_history.len() as f32
         };
         
+        let hit_count_factor = (trace.hit_count as f32).ln_1p() * 0.1;
+
         // Weighted combination of factors
-        recency_factor * 0.2 + 
-        usage_factor * 0.3 + 
-        reward_factor * 0.2 + 
-        connection_factor * 0.2 + 
-        activation_factor * 0.1
+        recency_factor * 0.2 +
+        usage_factor * 0.3 +
+        reward_factor * 0.2 +
+        connection_factor * 0.2 +
+        activation_factor * 0.1 +
+        hit_count_factor
     }
     
     /// Count Hebbian connections for a specific trace
@@ -923,6 +1028,8 @@ impl BdhMemory {
             cum_reward: similarity,
             hebbian_weights: [0.0; EMBED_DIM],
             activation_history: vec![similarity],
+            hit_count: 0,
+            avg_anomaly: 0.0,
         };
 
         self.traces.push(trace);
@@ -1273,4 +1380,295 @@ fn cosine_sim(a: &[f32; EMBED_DIM], b: &[f32; EMBED_DIM]) -> f32 {
     let bn: f32 = b.iter().map(|x| x*x).sum::<f32>().sqrt();
     if an==0.0 || bn==0.0 { return 0.0; }
     dot / (an*bn)
+}
+
+#[cfg(test)]
+mod frequency_drift_tests {
+    use super::*;
+    use crate::config::Config;
+
+    fn make_features(seed: f32) -> [f32; EMBED_DIM] {
+        let mut f = [0.0f32; EMBED_DIM];
+        for i in 0..EMBED_DIM {
+            f[i] = ((seed + i as f32) * 0.7).sin();
+        }
+        f
+    }
+
+    fn setup_with_trace(seed: f32, valence: f32) -> (BdhMemory, String, [f32; EMBED_DIM]) {
+        let mut bdh = BdhMemory::new();
+        let features = make_features(seed);
+        let id = bdh.add_trace(features, valence);
+        (bdh, id, features)
+    }
+
+    #[test]
+    fn test_hit_count_increments() {
+        let (mut bdh, id, _features) = setup_with_trace(1.0, 0.5);
+        let initial_uses = bdh.traces.iter().find(|t| t.id == id).unwrap().uses;
+
+        for _ in 0..10 {
+            bdh.apply_frequency_drift(&id, 0.1, 5, 0.05, 0.35, 0.1);
+        }
+
+        let trace = bdh.traces.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(trace.hit_count, 10, "hit_count should be 10 after 10 calls");
+        assert_eq!(
+            trace.uses, initial_uses,
+            "uses should not be incremented by apply_frequency_drift"
+        );
+    }
+
+    #[test]
+    fn test_hit_count_only_matching_trace() {
+        let mut bdh = BdhMemory::new();
+        let features1 = make_features(1.0);
+        let features2 = make_features(99.0);
+        let id1 = bdh.add_trace(features1, 0.5);
+        let id2 = bdh.add_trace(features2, 0.5);
+
+        for _ in 0..5 {
+            bdh.apply_frequency_drift(&id1, 0.1, 5, 0.05, 0.35, 0.1);
+        }
+
+        let trace1 = bdh.traces.iter().find(|t| t.id == id1).unwrap();
+        let trace2 = bdh.traces.iter().find(|t| t.id == id2).unwrap();
+        assert_eq!(trace1.hit_count, 5, "trace1 hit_count should be 5");
+        assert_eq!(trace2.hit_count, 0, "trace2 hit_count should remain 0");
+    }
+
+    #[test]
+    fn test_hit_count_initialized_zero() {
+        let mut bdh = BdhMemory::new();
+
+        // add_trace
+        let f1 = make_features(1.0);
+        let id1 = bdh.add_trace(f1, 0.5);
+        let t1 = bdh.traces.iter().find(|t| t.id == id1).unwrap();
+        assert_eq!(t1.hit_count, 0, "add_trace should init hit_count to 0");
+        assert_eq!(t1.avg_anomaly, 0.0, "add_trace should init avg_anomaly to 0.0");
+
+        // add_mesh_trace
+        let f2 = make_features(2.0);
+        let id2 = bdh.add_mesh_trace(f2, 0.3);
+        let t2 = bdh.traces.iter().find(|t| t.id == id2).unwrap();
+        assert_eq!(t2.hit_count, 0, "add_mesh_trace should init hit_count to 0");
+        assert_eq!(t2.avg_anomaly, 0.0, "add_mesh_trace should init avg_anomaly to 0.0");
+
+        // store_trace
+        let f3 = make_features(3.0);
+        bdh.store_trace(f3, 0.5, 0.4).unwrap();
+        let t3 = bdh.traces.last().unwrap();
+        assert_eq!(t3.hit_count, 0, "store_trace should init hit_count to 0");
+        assert_eq!(t3.avg_anomaly, 0.0, "store_trace should init avg_anomaly to 0.0");
+    }
+
+    #[test]
+    fn test_drift_activates_at_threshold() {
+        let (mut bdh, id, _features) = setup_with_trace(1.0, 0.5);
+        let initial_valence = bdh.traces.iter().find(|t| t.id == id).unwrap().valence;
+
+        // First 4 calls: below freq_min_hits=5, should return 0.0
+        for i in 0..4 {
+            let drift = bdh.apply_frequency_drift(&id, 0.1, 5, 0.05, 0.35, 0.1);
+            assert_eq!(
+                drift, 0.0,
+                "call {} should return 0.0 (below threshold)",
+                i + 1
+            );
+        }
+
+        // 5th call: at threshold, should return > 0.0
+        let drift = bdh.apply_frequency_drift(&id, 0.1, 5, 0.05, 0.35, 0.1);
+        assert!(
+            drift > 0.0,
+            "5th call should return positive drift, got {}",
+            drift
+        );
+
+        let final_valence = bdh.traces.iter().find(|t| t.id == id).unwrap().valence;
+        assert!(
+            final_valence < initial_valence,
+            "valence should decrease after drift activates: initial={} final={}",
+            initial_valence,
+            final_valence
+        );
+    }
+
+    #[test]
+    fn test_no_drift_below_threshold() {
+        let (mut bdh, id, _features) = setup_with_trace(1.0, 0.5);
+        let initial_valence = bdh.traces.iter().find(|t| t.id == id).unwrap().valence;
+
+        for _ in 0..3 {
+            bdh.apply_frequency_drift(&id, 0.1, 5, 0.05, 0.35, 0.1);
+        }
+
+        let final_valence = bdh.traces.iter().find(|t| t.id == id).unwrap().valence;
+        assert!(
+            (final_valence - initial_valence).abs() < f32::EPSILON,
+            "valence should be unchanged below threshold: initial={} final={}",
+            initial_valence,
+            final_valence
+        );
+    }
+
+    #[test]
+    fn test_drift_direction_toward_benign() {
+        let (mut bdh, id, _features) = setup_with_trace(1.0, 0.5);
+        let initial_valence = bdh.traces.iter().find(|t| t.id == id).unwrap().valence;
+
+        for _ in 0..20 {
+            let drift = bdh.apply_frequency_drift(&id, 0.1, 5, 0.05, 0.35, 0.1);
+            assert!(
+                drift >= 0.0,
+                "drift should never be negative (it is subtracted from valence), got {}",
+                drift
+            );
+        }
+
+        let final_valence = bdh.traces.iter().find(|t| t.id == id).unwrap().valence;
+        assert!(
+            final_valence < initial_valence,
+            "final valence should be less than initial: initial={} final={}",
+            initial_valence,
+            final_valence
+        );
+    }
+
+    #[test]
+    fn test_high_anomaly_blocks_drift() {
+        let (mut bdh, id, _features) = setup_with_trace(1.0, 0.5);
+        let initial_valence = bdh.traces.iter().find(|t| t.id == id).unwrap().valence;
+
+        for _ in 0..10 {
+            let drift = bdh.apply_frequency_drift(&id, 0.9, 5, 0.05, 0.35, 0.1);
+            assert_eq!(drift, 0.0, "high anomaly should block drift");
+        }
+
+        let trace = bdh.traces.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(trace.hit_count, 10, "hit_count should still increment");
+        assert!(
+            (trace.valence - initial_valence).abs() < f32::EPSILON,
+            "valence should be unchanged when anomaly blocks drift: initial={} final={}",
+            initial_valence,
+            trace.valence
+        );
+    }
+
+    #[test]
+    fn test_high_valence_threat_immune() {
+        let (mut bdh, id, _features) = setup_with_trace(1.0, 0.9);
+
+        for _ in 0..100 {
+            let drift = bdh.apply_frequency_drift(&id, 0.1, 5, 0.05, 0.35, 0.1);
+            assert_eq!(
+                drift, 0.0,
+                "high-confidence threat (valence 0.9) should be immune to drift"
+            );
+        }
+
+        let final_valence = bdh.traces.iter().find(|t| t.id == id).unwrap().valence;
+        assert!(
+            (final_valence - 0.9).abs() < f32::EPSILON,
+            "valence should remain 0.9, got {}",
+            final_valence
+        );
+    }
+
+    #[test]
+    fn test_logarithmic_saturation() {
+        // First trace: apply drift 10 times
+        let (mut bdh1, id1, _) = setup_with_trace(1.0, 0.6);
+        let mut total_drift_10 = 0.0f32;
+        for _ in 0..10 {
+            total_drift_10 += bdh1.apply_frequency_drift(&id1, 0.1, 5, 0.05, 0.35, 0.1);
+        }
+
+        // Second trace: apply drift 100 times
+        let (mut bdh2, id2, _) = setup_with_trace(1.0, 0.6);
+        let mut total_drift_100 = 0.0f32;
+        for _ in 0..100 {
+            total_drift_100 += bdh2.apply_frequency_drift(&id2, 0.1, 5, 0.05, 0.35, 0.1);
+        }
+
+        // The 100-call drift should NOT be 10x the 10-call drift (logarithmic saturation)
+        let ratio = if total_drift_10 > 0.0 {
+            total_drift_100 / total_drift_10
+        } else {
+            // If 10-call drift is 0 (all below threshold), this test still passes
+            // since 100-call drift should be small too
+            1.0
+        };
+
+        assert!(
+            ratio < 10.0,
+            "drift should saturate logarithmically: 10-call={} 100-call={} ratio={}",
+            total_drift_10,
+            total_drift_100,
+            ratio
+        );
+    }
+
+    #[test]
+    fn test_drift_does_not_undershoot() {
+        let (mut bdh, id, _features) = setup_with_trace(1.0, 0.3);
+
+        for _ in 0..1000 {
+            bdh.apply_frequency_drift(&id, 0.1, 5, 0.05, 0.35, 0.1);
+        }
+
+        let final_valence = bdh.traces.iter().find(|t| t.id == id).unwrap().valence;
+        assert!(
+            final_valence >= -1.0,
+            "valence should never go below -1.0, got {}",
+            final_valence
+        );
+    }
+
+    #[test]
+    fn test_empty_memory_no_panic() {
+        let mut bdh = BdhMemory::new();
+        let drift = bdh.apply_frequency_drift("nonexistent_id", 0.1, 5, 0.05, 0.35, 0.1);
+        assert_eq!(
+            drift, 0.0,
+            "should return 0.0 for nonexistent trace without panicking"
+        );
+    }
+
+    #[test]
+    fn test_no_match_no_increment() {
+        let (mut bdh, id, _features) = setup_with_trace(1.0, 0.5);
+
+        // Call with a completely wrong trace_id
+        bdh.apply_frequency_drift("wrong_id_that_does_not_exist", 0.1, 5, 0.05, 0.35, 0.1);
+
+        let trace = bdh.traces.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(
+            trace.hit_count, 0,
+            "original trace hit_count should stay 0 when a different id is used"
+        );
+    }
+
+    #[test]
+    fn test_config_defaults() {
+        let config = Config::load_default();
+        assert_eq!(config.freq_drift_enabled, true, "freq_drift_enabled default");
+        assert_eq!(config.freq_min_hits, 5, "freq_min_hits default");
+        assert!(
+            (config.freq_max_drift - 0.05).abs() < f32::EPSILON,
+            "freq_max_drift default should be 0.05, got {}",
+            config.freq_max_drift
+        );
+        assert!(
+            (config.freq_anomaly_gate - 0.35).abs() < f32::EPSILON,
+            "freq_anomaly_gate default should be 0.35, got {}",
+            config.freq_anomaly_gate
+        );
+        assert!(
+            (config.freq_anomaly_alpha - 0.1).abs() < f32::EPSILON,
+            "freq_anomaly_alpha default should be 0.1, got {}",
+            config.freq_anomaly_alpha
+        );
+    }
 }

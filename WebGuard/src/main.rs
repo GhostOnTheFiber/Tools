@@ -37,12 +37,15 @@ mod config;
 
 // Semantic Layer (Harvard "Data Memory")
 mod semantic_normalizer;  // Pre-processing: deterministic normalization
+mod structural_normalizer;  // Post-semantic: entropy dampening before embedding
 mod featurizer;
 mod advanced_feature_extractor;
 mod memory_engine;
 mod experiential_anomaly;
 mod embedding_learner;
-mod log_parser;
+
+// Log parsing (from library)
+use webguard::log_parser;
 
 // Execution Layer (Harvard "Instruction Memory")
 mod policy;

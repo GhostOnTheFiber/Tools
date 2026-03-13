@@ -1,0 +1,11 @@
+dataset,category,total_lines,parsed_lines,skipped_lines,failed_lines,parse_rate,duration_ms,throughput_lps,benign,suspicious,likely_threat,confirmed_threat,unknown,mean_score,median_score,p95_score,max_score,unique_ips,unique_paths
+apache2_cloud_access,HTTP Access,40286,40286,0,0,1.0000,52970.0,761,11720,10747,7659,10160,0,0.4553,0.4426,0.7299,0.8813,8,533
+apache2_mail_access,HTTP Access,54339,54339,0,0,1.0000,65527.6,829,15264,14991,18612,5472,0,0.4365,0.4656,0.7513,0.8629,5,225
+apache2_proxy_access,HTTP Access,4590,4590,0,0,1.0000,2674.2,1716,3742,12,836,0,0,0.2524,0.1859,0.5495,0.5495,5,6
+apache2_error,HTTP Error,12,12,0,0,1.0000,17.2,698,8,0,4,0,0,0.2717,0.1575,0.6385,0.6385,1,3
+apache2_proxy_error,HTTP Error,28,28,0,0,1.0000,19.1,1464,28,0,0,0,0,0.1114,0.1024,0.1484,0.1484,3,5
+suricata_eve,Network IDS,227430,594,226836,0,1.0000,26576.6,22,306,248,16,24,0,0.2204,0.2262,0.6480,0.9172,10,77
+suricata_fast,Network IDS,55,55,0,0,1.0000,48.8,1128,47,6,0,2,0,0.2600,0.2262,0.3065,0.9139,5,3
+auth,System Log,748,748,0,0,1.0000,483.8,1546,1,1,374,372,0,0.6969,0.6897,0.7066,0.7066,1,6
+syslog,System Log,1129,1129,0,0,1.0000,667.5,1691,995,31,40,63,0,0.2193,0.1557,0.7222,0.9521,1,120
+linux_audit,Audit Log,2816,2816,0,0,1.0000,3745.6,752,429,242,1262,883,0,0.5681,0.6017,0.8609,0.9514,1,2257

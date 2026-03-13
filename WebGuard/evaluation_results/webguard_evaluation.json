@@ -155,7 +155,19 @@
       "true_positives": 63,
       "false_negatives": 0
     },
+    "apache_eval": {
+      "accuracy": 1.0000,
+      "recall": 1.0000,
+      "true_positives": 63,
+      "false_negatives": 0
+    },
     "node_eval": {
+      "accuracy": 1.0000,
+      "recall": 1.0000,
+      "true_positives": 63,
+      "false_negatives": 0
+    },
+    "iis_eval": {
       "accuracy": 1.0000,
       "recall": 1.0000,
       "true_positives": 63,

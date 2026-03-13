@@ -13,12 +13,14 @@ use tokio::time::sleep;
 use tracing::{info, warn, error, debug};
 
 use webguard::runtime_config::TailConfig;
-use crate::log_parser::{LogParser, ParsedLogEntry};
+use webguard::log_parser::{LogParser, ParsedLogEntry};
 use crate::semantic_normalizer::SemanticNormalizer;
+use crate::structural_normalizer::StructuralNormalizer;
 use crate::embedding_learner::EmbeddingLearner;
 use crate::mesh_cognition::{HostMeshCognition, WebServiceType};
 use crate::policy;
 use crate::config::Config;
+use crate::advanced_feature_extractor::AdvancedFeatureExtractor;
 
 /// Log file state for tracking position
 struct LogFileState {
@@ -67,7 +69,9 @@ pub struct TailAnalyzer {
     app_config: Config,
     parser: LogParser,
     normalizer: SemanticNormalizer,
+    structural_normalizer: StructuralNormalizer,
     embedding_learner: EmbeddingLearner,
+    feature_extractor: AdvancedFeatureExtractor,
     mesh: Arc<Mutex<HostMeshCognition>>,
     file_states: HashMap<PathBuf, LogFileState>,
     stats: TailStats,
@@ -97,7 +101,9 @@ impl TailAnalyzer {
         Self {
             parser: LogParser::new(config.format.clone()),
             normalizer: SemanticNormalizer::new(),
+            structural_normalizer: StructuralNormalizer::new(),
             embedding_learner: EmbeddingLearner::new(),
+            feature_extractor: AdvancedFeatureExtractor::new(),
             mesh,
             file_states,
             stats: TailStats::default(),
@@ -179,9 +185,10 @@ impl TailAnalyzer {
         // Normalize
         let normalized = self.normalizer.normalize(request_str.as_bytes());
         let normalized_str = String::from_utf8_lossy(&normalized);
-        
+        let structurally_cleaned = self.structural_normalizer.normalize(&normalized_str);
+
         // Get embedding
-        let embedding = self.embedding_learner.embed(&normalized_str);
+        let embedding = self.embedding_learner.embed(&structurally_cleaned);
         let threat_score = self.embedding_learner.threat_score(&embedding);
         
         // Convert to fixed array for mesh cognition
@@ -189,7 +196,11 @@ impl TailAnalyzer {
         for i in 0..embedding.len().min(32) {
             feature_arr[i] = embedding[i];
         }
-        
+
+        // Compute anomaly score from statistical features
+        let stat_features = self.feature_extractor.extract_features(&request_str);
+        let anomaly_score = stat_features[30] * 0.6 + stat_features[31] * 0.4;
+
         // Query mesh cognition
         let (top_sim, avg_valence, action) = {
             if let Ok(m) = self.mesh.try_lock() {
@@ -249,9 +260,9 @@ impl TailAnalyzer {
                 avg_valence,
                 action
             );
-            
+
             // Learn from this threat
-            self.learn_from_entry(&entry, &feature_arr, combined_score, true);
+            self.learn_from_entry(&entry, &feature_arr, combined_score, true, anomaly_score);
         } else if is_suspicious {
             self.stats.total_suspicious += 1;
             info!(
@@ -270,10 +281,14 @@ impl TailAnalyzer {
                 combined_score
             );
         }
+
+        if !is_threat {
+            self.learn_from_entry(&entry, &feature_arr, combined_score, false, anomaly_score);
+        }
     }
     
     /// Learn from an analyzed entry
-    fn learn_from_entry(&mut self, entry: &ParsedLogEntry, features: &[f32; 32], score: f32, is_threat: bool) {
+    fn learn_from_entry(&mut self, entry: &ParsedLogEntry, features: &[f32; 32], score: f32, is_threat: bool, anomaly_score: f32) {
         if let Ok(m) = self.mesh.try_lock() {
             let service_id = m.get_active_services().first()
                 .map(|s| s.0.clone())
@@ -295,7 +310,23 @@ impl TailAnalyzer {
                         .into_iter()
                         .map(|(t, s)| (t.id.clone(), s))
                         .collect();
-                    
+
+                    // Frequency-based benign drift
+                    if self.app_config.freq_drift_enabled {
+                        for (trace_id, sim) in &similar {
+                            if *sim >= self.app_config.tau_novel {
+                                bdh.apply_frequency_drift(
+                                    trace_id,
+                                    anomaly_score,
+                                    self.app_config.freq_min_hits,
+                                    self.app_config.freq_max_drift,
+                                    self.app_config.freq_anomaly_gate,
+                                    self.app_config.freq_anomaly_alpha,
+                                );
+                            }
+                        }
+                    }
+
                     for (trace_id, similarity) in similar {
                         bdh.reward_update(&trace_id, reward * similarity, self.app_config.eta);
                     }

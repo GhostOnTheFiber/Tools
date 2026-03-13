@@ -77,6 +77,14 @@ path = "src/bin/webguard_performance_suite.rs"
 name = "webguard_diagnostic"
 path = "src/bin/webguard_diagnostic.rs"
 
+[[bin]]
+name = "frequency_drift_eval"
+path = "src/bin/frequency_drift_eval.rs"
+
+[[bin]]
+name = "dataset_evaluation"
+path = "src/bin/dataset_evaluation.rs"
+
 
 
 [profile.release]

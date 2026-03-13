@@ -7,6 +7,7 @@ pub mod runtime_config;
 
 // Semantic Layer (Harvard "Data Memory")
 pub mod semantic_normalizer;  // Pre-processing: deterministic normalization
+pub mod structural_normalizer;  // Post-semantic: entropy dampening before embedding
 pub mod featurizer;
 pub mod advanced_feature_extractor;
 pub mod embedding_learner;
@@ -33,6 +34,9 @@ pub mod evidence;
 
 // Logging
 pub mod detection_logger;
+
+// Log parsing
+pub mod log_parser;
 
 // Main System
 pub mod webguard_system;

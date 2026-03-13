@@ -15,6 +15,11 @@ pub struct Config {
     pub eps_explore: f32,
     pub mesh_learning_rate: f32,
     pub cross_service_threshold: f32,
+    pub freq_drift_enabled: bool,
+    pub freq_min_hits: u64,
+    pub freq_max_drift: f32,
+    pub freq_anomaly_gate: f32,
+    pub freq_anomaly_alpha: f32,
 }
 
 impl Config {
@@ -32,6 +37,11 @@ impl Config {
             eps_explore: 0.05,    // Reduced exploration for more decisive actions
             mesh_learning_rate: 0.6,
             cross_service_threshold: 0.3,
+            freq_drift_enabled: true,
+            freq_min_hits: 5,
+            freq_max_drift: 0.05,
+            freq_anomaly_gate: 0.35,
+            freq_anomaly_alpha: 0.1,
         }
     }
 }

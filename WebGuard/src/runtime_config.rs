@@ -63,6 +63,16 @@ pub enum LogFormat {
     ApacheCombined,
     /// Apache common format
     ApacheCommon,
+    /// Apache error log format
+    ApacheError,
+    /// Suricata EVE JSON format (http/alert events)
+    SuricataEve,
+    /// Suricata fast.log alert format
+    SuricataFast,
+    /// Standard syslog format (also covers auth.log)
+    Syslog,
+    /// Linux audit daemon format
+    LinuxAudit,
     /// JSON format (one JSON object per line)
     Json,
     /// Auto-detect format
@@ -84,9 +94,17 @@ impl std::str::FromStr for LogFormat {
             "nginx_custom" | "nginx-custom" => Ok(LogFormat::NginxCustom),
             "apache" | "apache_combined" | "apache-combined" => Ok(LogFormat::ApacheCombined),
             "apache_common" | "apache-common" => Ok(LogFormat::ApacheCommon),
+            "apache_error" | "apache-error" => Ok(LogFormat::ApacheError),
+            "suricata_eve" | "suricata-eve" | "suricata" | "eve" => Ok(LogFormat::SuricataEve),
+            "suricata_fast" | "suricata-fast" | "fast" => Ok(LogFormat::SuricataFast),
+            "syslog" | "auth" => Ok(LogFormat::Syslog),
+            "linux_audit" | "linux-audit" | "audit" => Ok(LogFormat::LinuxAudit),
             "json" => Ok(LogFormat::Json),
             "auto" => Ok(LogFormat::Auto),
-            _ => Err(format!("Unknown log format: {}. Valid formats: nginx, apache, json, auto", s)),
+            _ => Err(format!(
+                "Unknown log format: {}. Valid formats: nginx, apache, apache_error, \
+                 suricata_eve, suricata_fast, syslog, linux_audit, json, auto", s
+            )),
         }
     }
 }
@@ -665,12 +683,22 @@ PROXY MODE OPTIONS (Multiple Ports - Collective Immunity):
 
 TAIL MODE OPTIONS:
     --log, -l <PATH>      Log file path to monitor (can be repeated)
-    --format, -f <FMT>    Log format: nginx, apache, json, auto
+    --format, -f <FMT>    Log format (see below)
 
 AUDIT MODE OPTIONS:
     --log, -l <PATH>      Log file path(s) to analyze (supports globs)
     --report, -r <PATH>   Output report path
-    --format, -f <FMT>    Log format: nginx, apache, json, auto
+    --format, -f <FMT>    Log format (see below)
+
+LOG FORMATS:
+    nginx, apache         Combined/common web server logs (default: auto-detect)
+    apache_error          Apache error.log format
+    suricata_eve          Suricata EVE JSON (http/alert events)
+    suricata_fast         Suricata fast.log alerts
+    syslog                Standard syslog / auth.log
+    linux_audit           Linux audit daemon logs
+    json                  Generic JSON (one object per line)
+    auto                  Auto-detect format (default)
     --learn               Learn from audit (update threat knowledge)
 
 THREAT EDUCATOR OPTIONS (Pre-warm PSI with threat knowledge):
@@ -772,6 +800,15 @@ mod tests {
         assert_eq!("nginx".parse::<LogFormat>().unwrap(), LogFormat::NginxCombined);
         assert_eq!("apache".parse::<LogFormat>().unwrap(), LogFormat::ApacheCombined);
         assert_eq!("json".parse::<LogFormat>().unwrap(), LogFormat::Json);
+        assert_eq!("apache_error".parse::<LogFormat>().unwrap(), LogFormat::ApacheError);
+        assert_eq!("apache-error".parse::<LogFormat>().unwrap(), LogFormat::ApacheError);
+        assert_eq!("suricata_eve".parse::<LogFormat>().unwrap(), LogFormat::SuricataEve);
+        assert_eq!("suricata".parse::<LogFormat>().unwrap(), LogFormat::SuricataEve);
+        assert_eq!("suricata_fast".parse::<LogFormat>().unwrap(), LogFormat::SuricataFast);
+        assert_eq!("syslog".parse::<LogFormat>().unwrap(), LogFormat::Syslog);
+        assert_eq!("auth".parse::<LogFormat>().unwrap(), LogFormat::Syslog);
+        assert_eq!("linux_audit".parse::<LogFormat>().unwrap(), LogFormat::LinuxAudit);
+        assert_eq!("audit".parse::<LogFormat>().unwrap(), LogFormat::LinuxAudit);
     }
     
     #[test]

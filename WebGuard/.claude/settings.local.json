@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(grep:*)",
+      "Bash(cargo check:*)",
+      "Bash(nix develop:*)",
+      "Bash(cargo build:*)"
+    ]
+  }
+}

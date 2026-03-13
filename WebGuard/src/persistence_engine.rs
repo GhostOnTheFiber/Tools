@@ -41,7 +41,7 @@ pub struct PersistedState {
 }
 
 impl PersistedState {
-    pub const CURRENT_VERSION: u32 = 1;
+    pub const CURRENT_VERSION: u32 = 2;
 }
 
 /// Persisted PSI state
@@ -146,6 +146,10 @@ pub struct PersistedBdhTrace {
     pub uses: u32,
     pub cum_reward: f32,
     pub hebbian_weights: Vec<f32>,
+    #[serde(default)]
+    pub hit_count: u64,
+    #[serde(default)]
+    pub avg_anomaly: f32,
 }
 
 impl From<&MemoryTrace> for PersistedBdhTrace {
@@ -157,6 +161,8 @@ impl From<&MemoryTrace> for PersistedBdhTrace {
             uses: trace.uses,
             cum_reward: trace.cum_reward,
             hebbian_weights: trace.hebbian_weights.to_vec(),
+            hit_count: trace.hit_count,
+            avg_anomaly: trace.avg_anomaly,
         }
     }
 }
@@ -179,6 +185,8 @@ impl PersistedBdhTrace {
             cum_reward: self.cum_reward,
             hebbian_weights,
             activation_history: Vec::new(),
+            hit_count: self.hit_count,
+            avg_anomaly: self.avg_anomaly,
         }
     }
 }

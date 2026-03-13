@@ -1,5 +1,5 @@
 {
-  description = "Volturi Greenfield Runtime";
+  description = "Runtime";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -21,6 +21,20 @@
             # AI tooling
             claude-code
             codex
+
+            # Rust toolchain
+            rustc
+            cargo
+            clippy
+            rustfmt
+            rust-analyzer
+
+            # Native build dependencies
+            pkg-config
+            openssl
+            zlib
+            fontconfig
+            freetype
            ];
 
           env.LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
@@ -32,7 +46,7 @@
           env.OPENSSL_DIR = "${pkgs.openssl.dev}";
 
           shellHook = ''
-            echo "Volturi dev shell ready"
+            echo "dev shell ready"
             echo "  Rust: $(rustc --version)"
           '';
         };
